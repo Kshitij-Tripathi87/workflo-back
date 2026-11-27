@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import pytest
-
-from workflo_schema.contracts.runspec import NetworkPolicySpecV1
+from pydantic import ValidationError
 
 from workflo_worker_host.assignment import AssignmentError
 
@@ -32,7 +31,7 @@ def test_any_field_change_changes_digest(make_assignment):
 
 def test_assignment_is_immutable(make_assignment):
     assignment = make_assignment()
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         assignment.run_id = "run-2"  # type: ignore[misc]
 
 
@@ -71,7 +70,7 @@ def test_default_network_policy_is_deny(make_assignment):
 def test_invalid_resource_limits_rejected(make_assignment):
     from workflo_worker_host.assignment import ResourceLimitsV1
 
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         make_assignment(
             resource_limits=ResourceLimitsV1(
                 vcpus=0, memory_mib=2048, disk_mib=10240, wall_clock_seconds=1800

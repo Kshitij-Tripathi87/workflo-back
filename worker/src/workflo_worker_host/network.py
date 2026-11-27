@@ -17,6 +17,7 @@ ruleset generation and validation.
 from __future__ import annotations
 
 import ipaddress
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from workflo_schema.contracts.runspec import NetworkPolicySpecV1
@@ -24,8 +25,8 @@ from workflo_schema.contracts.runspec import NetworkPolicySpecV1
 __all__ = [
     "ALWAYS_BLOCKED",
     "EgressPolicyError",
-    "validate_policy",
     "build_nftables_ruleset",
+    "validate_policy",
 ]
 
 # Destinations that may never be reached from a guest, regardless of the
@@ -99,11 +100,6 @@ def build_nftables_ruleset(
     """Build the per-run nftables ruleset (default-deny, explicit allows)."""
     validate_policy(policy)
     table = table_name or f"workflo_{sandbox_id}"
-    blocked_lines = "\n".join(
-        f"        ip{'6' if net.version == 6 else ''} daddr {net} counter drop "
-        f"comment \"wf-always-blocked\""
-        for net in ALWAYS_BLOCKED
-    )
     allowed = _format_allowed(policy, "out")
 
     return f"""\
@@ -143,7 +139,7 @@ class EgressVerdict:
 
 
 def apply_ruleset_or_block(
-    apply: "callable",  # noqa: ANN001 — injected Linux-side applier
+    apply: Callable[[str], object],  # injected Linux-side applier
     sandbox_id: str,
     policy: NetworkPolicySpecV1,
 ) -> EgressVerdict:

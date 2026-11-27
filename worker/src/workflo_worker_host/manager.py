@@ -20,18 +20,19 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Protocol
+from datetime import UTC
+from typing import Protocol
 
-from workflo_schema.contracts.common import DigestString
+from workflo_schema.contracts.common import utc_now_ms
+from workflo_schema.contracts.events import ProducerComponent, ProducerIdentityV1
+from workflo_schema.contracts.outcomes import TrustVerificationStatus
 from workflo_schema.contracts.receipt import (
     TeardownCheckId,
     TeardownCheckV1,
     TeardownVerificationV1,
 )
-from workflo_schema.contracts.outcomes import TrustVerificationStatus
-from workflo_schema.contracts.events import ProducerComponent, ProducerIdentityV1
-from workflo_schema.contracts.common import utc_now_ms
 
 from workflo_worker_host.admission import (
     PinnedRuntime,
@@ -39,23 +40,21 @@ from workflo_worker_host.admission import (
     check_eligibility,
 )
 from workflo_worker_host.assignment import SandboxAssignmentV1
-from workflo_worker_host.network import EgressPolicyError, apply_ruleset_or_block
+from workflo_worker_host.network import apply_ruleset_or_block
 from workflo_worker_host.protocol import (
     GuestMessageType,
     GuestProtocolSession,
-    build_guest_message,
-    frame_message,
 )
 
 __all__ = [
-    "SandboxState",
-    "SandboxHandle",
     "FirecrackerClient",
-    "build_vm_config",
-    "build_jailer_argv",
-    "SandboxManager",
     "ProvisionError",
+    "SandboxHandle",
+    "SandboxManager",
+    "SandboxState",
     "TeardownProbeSet",
+    "build_jailer_argv",
+    "build_vm_config",
 ]
 
 
@@ -188,7 +187,9 @@ class TeardownProbeSet:
         # (all unperformable -> UNKNOWN), never the defaults.
         self._probes: dict = probes if probes is not None else default_teardown_probes()
 
-    def run(self, handle: SandboxHandle, client: FirecrackerClient) -> tuple:
+    def run(
+        self, handle: SandboxHandle, client: FirecrackerClient
+    ) -> list[TeardownCheckV1]:
         checks = []
         for check_id in TeardownCheckId:
             probe = self._probes.get(check_id)
@@ -326,7 +327,7 @@ class SandboxManager:
         )
         try:
             self._client.start(sandbox_id, vm_config, [])
-        except Exception as exc:  # noqa: BLE001 — boot failure is terminal for this attempt
+        except Exception as exc:
             self._remove_scratch(sandbox_id, scratch_path)
             raise ProvisionError(
                 f"VMM failed to start: {type(exc).__name__}: {exc}"
@@ -410,9 +411,9 @@ class SandboxManager:
     def request_graceful_shutdown(self, handle: SandboxHandle, deadline_seconds: int = 30) -> dict:
         """Request (not prove) a graceful stop; the deadline is enforced."""
         handle.shutdown_requested_at = utc_now_ms()
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
 
-        deadline_dt = datetime.now(timezone.utc) + timedelta(seconds=deadline_seconds)
+        deadline_dt = datetime.now(UTC) + timedelta(seconds=deadline_seconds)
         handle.shutdown_deadline = deadline_dt.strftime("%Y-%m-%dT%H:%M:%S.000Z")
         return {
             "requested_at": handle.shutdown_requested_at,

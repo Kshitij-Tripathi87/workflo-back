@@ -5,7 +5,6 @@ from __future__ import annotations
 import uuid
 
 import pytest
-
 from workflo_schema.contracts.common import utc_now_ms
 from workflo_schema.contracts.runspec import (
     AllowedDestinationV1,

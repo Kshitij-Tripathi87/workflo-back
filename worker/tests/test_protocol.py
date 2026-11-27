@@ -3,16 +3,14 @@
 from __future__ import annotations
 
 import pytest
-
 from workflo_schema.contracts.common import utc_now_ms
 
 from workflo_worker_host.protocol import (
     MAX_MESSAGE_BYTES,
     MAX_PAYLOAD_BYTES,
-    PROTOCOL_VERSION,
     BindingError,
-    GuestMessageV1,
     GuestMessageType,
+    GuestMessageV1,
     GuestProtocolSession,
     ProtocolError,
     SequenceError,

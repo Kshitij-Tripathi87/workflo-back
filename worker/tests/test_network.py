@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from workflo_schema.contracts.runspec import (
     AllowedDestinationV1,
     NetworkPolicySpecV1,

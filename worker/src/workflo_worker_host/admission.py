@@ -15,17 +15,15 @@ import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from workflo_schema.contracts.common import DigestString
-
 from workflo_worker_host.assignment import SandboxAssignmentV1
 
 __all__ = [
-    "WorkerCapabilities",
-    "PinnedRuntime",
-    "HostProbeError",
-    "probe_capabilities",
-    "check_eligibility",
     "ELIGIBILITY_BLOCKERS",
+    "HostProbeError",
+    "PinnedRuntime",
+    "WorkerCapabilities",
+    "check_eligibility",
+    "probe_capabilities",
 ]
 
 
@@ -87,7 +85,7 @@ def _kvm_available() -> tuple:
     kvm = Path("/dev/kvm")
     if not kvm.exists():
         return False, "/dev/kvm does not exist"
-    if not kvm.is_device():
+    if not kvm.is_char_device():
         return False, "/dev/kvm is not a character device"
     import os
 
@@ -137,7 +135,7 @@ def probe_capabilities(
             except OSError:
                 mem_mib = 0
         disk_mib = total_disk_mib or 0
-    except Exception as exc:  # noqa: BLE001 — probe failure is a fact
+    except Exception as exc:
         raise HostProbeError(f"host probe failed: {type(exc).__name__}: {exc}") from exc
 
     return WorkerCapabilities(

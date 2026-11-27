@@ -9,16 +9,16 @@ plane and the worker can verify it was not altered in transit.
 from __future__ import annotations
 
 import hmac
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
 from workflo_schema.contracts.canonical import digest_of
 from workflo_schema.contracts.common import (
+    SCHEMA_VERSION,
     CanonicalTimestamp,
     DigestString,
     IdString,
-    SCHEMA_VERSION,
 )
 from workflo_schema.contracts.runspec import (
     CapabilityId,
@@ -26,10 +26,10 @@ from workflo_schema.contracts.runspec import (
 )
 
 __all__ = [
-    "ResourceLimitsV1",
-    "GuestImageV1",
-    "SandboxAssignmentV1",
     "AssignmentError",
+    "GuestImageV1",
+    "ResourceLimitsV1",
+    "SandboxAssignmentV1",
 ]
 
 
@@ -93,7 +93,7 @@ class SandboxAssignmentV1(BaseModel):
     signature: str | None = Field(default=None, max_length=1024)
 
     @model_validator(mode="after")
-    def _capabilities_unique(self) -> "SandboxAssignmentV1":
+    def _capabilities_unique(self) -> SandboxAssignmentV1:
         if len(set(self.capabilities)) != len(self.capabilities):
             raise AssignmentError("capabilities must be unique")
         return self

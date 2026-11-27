@@ -21,18 +21,21 @@ arrive through the admitted assignment — the guest cannot widen them.
 from __future__ import annotations
 
 import enum
-from typing import Callable
+from collections.abc import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-
 from workflo_schema.contracts.canonical import digest_of
 from workflo_schema.contracts.common import (
+    SCHEMA_VERSION,
     CanonicalTimestamp,
     DigestString,
     IdString,
-    SCHEMA_VERSION,
     utc_now_ms,
 )
+
+from workflo_worker_host.cancellation import CancellationToken
+from workflo_worker_host.framing import MessageFramer
+from workflo_worker_host.guest_session import GuestHostSession
 from workflo_worker_host.protocol import (
     GuestMessageType,
     ProtocolError,
@@ -42,9 +45,9 @@ from workflo_worker_host.protocol import (
 
 __all__ = [
     "GuestCapabilityV1",
+    "GuestIdentityError",
     "GuestSupervisor",
     "SupervisorState",
-    "GuestIdentityError",
 ]
 
 
@@ -71,7 +74,7 @@ class GuestCapabilityV1(BaseModel):
     expires_at: CanonicalTimestamp
 
     @model_validator(mode="after")
-    def _expiry(self) -> "GuestCapabilityV1":
+    def _expiry(self) -> GuestCapabilityV1:
         if self.expires_at <= self.issued_at:
             raise GuestIdentityError("capability expires before it is issued")
         return self
@@ -110,6 +113,22 @@ class GuestSupervisor:
         self.cancellation_received_at: str | None = None
         self.failure_reported: dict | None = None
         self.evidence_manifests: list = []
+        # The shared cancellation signal (package §4/§7): schedulers,
+        # dispatchers and runners consult THIS token, not the state enum.
+        self.cancellation_token = CancellationToken()
+        self._actions_dispatched: list[str] = []
+        # Host-message session (package §4): inbound host frames get the
+        # same binding/sequence/direction rigor as guest→host frames.
+        self._host_session = GuestHostSession(
+            attempt_id=capability.attempt_id, sandbox_id=capability.sandbox_id
+        )
+        # Bootstrap state (package §5): set by receive_bootstrap; until
+        # then outbound frames are unsealed and no proof can be produced.
+        self._bootstrap_nonce: str | None = None
+        self._bootstrap_secret_hex: str | None = None
+        self._session_id: str | None = None
+        self._framer = MessageFramer()
+        self.bootstrapped_at: str | None = None
 
     # -- identity ---------------------------------------------------------
 
@@ -125,6 +144,48 @@ class GuestSupervisor:
         if utc_now_ms() > self._capability.expires_at:
             raise GuestIdentityError("guest capability has expired")
 
+    def receive_bootstrap(
+        self,
+        envelope: dict,
+        *,
+        attempt_id: str | None = None,
+        sandbox_id: str | None = None,
+    ) -> None:
+        """Consume the one-time bootstrap envelope (package §5 steps 4-5).
+
+        Verifies the envelope shape, then the capability binding against
+        the identity the guest runtime believes it has (explicit args) or
+        its own capability claim (defaults). Only after verification does
+        the guest hold the secret and derive the session MAC key.
+        """
+        from workflo_worker_host.capability import (
+            BootstrapEnvelopeV1,
+            capability_verifier,
+            derive_session_key,
+        )
+
+        self.verify_identity(
+            attempt_id or self._capability.attempt_id,
+            sandbox_id or self._capability.sandbox_id,
+        )
+        parsed = BootstrapEnvelopeV1.model_validate(envelope)
+        capability_verifier.expired(
+            self._capability, now_ms=utc_now_ms(), raise_on_expired=True
+        )
+        self._bootstrap_nonce = parsed.nonce
+        self._bootstrap_secret_hex = parsed.secret_hex
+        self._session_id = parsed.session_id
+        self.bootstrapped_at = utc_now_ms()
+
+        session_key = derive_session_key(
+            parsed.secret_hex,
+            attempt_id=self._capability.attempt_id,
+            sandbox_id=self._capability.sandbox_id,
+            capability_id=self._capability.capability_id,
+        )
+        self._framer = MessageFramer(mac_key=session_key)
+        self._host_session.set_mac_key(session_key)
+
     # -- messaging --------------------------------------------------------
 
     def _emit(self, message_type: GuestMessageType, payload: dict | None = None) -> dict:
@@ -138,21 +199,46 @@ class GuestSupervisor:
             sent_at=utc_now_ms(),
             payload=payload or {},
         )
-        self._send(frame_message(message))
+        raw = frame_message(message)
+        self._send(self._framer.seal(raw))
         return message.model_dump(mode="json")
 
+    def _challenge_proof(self) -> str | None:
+        """Proof of possession (§5.6): computed over the host nonce plus
+        attempt/sandbox/policy/session identity using the one-time secret."""
+        from workflo_worker_host.capability import compute_challenge_proof
+
+        nonce = self._bootstrap_nonce
+        secret_hex = self._bootstrap_secret_hex
+        if nonce is None or secret_hex is None:
+            return None
+        return compute_challenge_proof(
+            secret_hex,
+            nonce=nonce,
+            attempt_id=self._capability.attempt_id,
+            sandbox_id=self._capability.sandbox_id,
+            policy_digest=self._capability.policy_digest,
+            session_id=self._session_id or "",
+        )
+
     def announce_ready(self) -> dict:
-        """FIRST message. Identity must already be verified."""
+        """FIRST message. Identity must already be verified.
+
+        When bootstrapped, the payload carries the challenge proof; a
+        host session that delivered a nonce REJECTS a ready without one."""
         if self.state is not SupervisorState.BOOTING:
             raise ProtocolError("guest_ready may only be sent while BOOTING")
-        message = self._emit(
-            GuestMessageType.GUEST_READY,
-            {
-                "supervisor_version": self._version,
-                "capability_digest": self._capability.digest(),
-                "policy_digest": self._capability.policy_digest,
-            },
-        )
+        payload = {
+            "supervisor_version": self._version,
+            "capability_digest": self._capability.digest(),
+            "policy_digest": self._capability.policy_digest,
+        }
+        proof = self._challenge_proof()
+        if proof is not None:
+            payload["challenge_proof"] = proof
+            if self._session_id is not None:
+                payload["session_id"] = self._session_id
+        message = self._emit(GuestMessageType.GUEST_READY, payload)
         self.state = SupervisorState.READY
         return message
 
@@ -161,21 +247,36 @@ class GuestSupervisor:
             GuestMessageType.LIFECYCLE_HEARTBEAT, detail or {"state": self.state.value}
         )
 
+    def start_action(self, action_id: str) -> str:
+        """The gate every guest action loop consults before dispatching
+        (package §7.4): after cancellation, NO new test/probe/agent action
+        is admitted. Heartbeats stay allowed — bounded final status
+        evidence is explicitly permitted."""
+        self.cancellation_token.check()
+        self._actions_dispatched.append(action_id)
+        return action_id
+
     # -- inbound (host -> guest) ------------------------------------------
 
     def receive_host_message(self, frame: bytes) -> str:
-        """Process one inbound host message. Unknown operations raise —
-        the guest never widens its own authority."""
-        from workflo_worker_host.protocol import parse_frame
+        """Process one inbound host message through the guest host session.
 
-        message = parse_frame(frame)
+        The session enforces MAC (when bound), binding, host→guest
+        direction, and the host sequence space BEFORE the supervisor
+        dispatches. Unknown operations raise — the guest never widens
+        its own authority."""
+        message = self._host_session.receive(frame)
         if message.message_type is GuestMessageType.SHUTDOWN_REQUESTED:
             self.state = SupervisorState.STOPPING
             return "shutdown_requested"
         if message.message_type is GuestMessageType.RUN_CANCELLATION_RECEIVED:
             self.state = SupervisorState.CANCELLATION_RECEIVED
             self.cancellation_received_at = utc_now_ms()
-            # Stop new guest actions immediately; the record is honest.
+            # Stop new guest actions immediately through the SHARED token
+            # (package §7.4): schedulers see this without polling state.
+            self.cancellation_token.cancel("host_request")
+            # The record is honest: cancellation was REQUESTED, work may
+            # still be in flight. It is not a teardown proof.
             return "cancellation_recorded"
         raise ProtocolError(
             f"guest cannot accept {message.message_type.value} from the host"

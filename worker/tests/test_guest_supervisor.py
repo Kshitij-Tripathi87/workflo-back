@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import pytest
-
 from workflo_schema.contracts.common import utc_now_ms
 
 from workflo_worker_host.guest_supervisor import (
@@ -18,7 +17,6 @@ from workflo_worker_host.protocol import (
     ProtocolError,
     build_guest_message,
     frame_message,
-    parse_frame,
 )
 
 

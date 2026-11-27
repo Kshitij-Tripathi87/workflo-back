@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import pytest
-
+from workflo_schema.contracts.common import utc_now_ms
 from workflo_schema.contracts.outcomes import TrustVerificationStatus
 from workflo_schema.contracts.receipt import TeardownCheckId
-from workflo_schema.contracts.common import utc_now_ms
 
 from workflo_worker_host.manager import (
     ProvisionError,
     SandboxManager,
     SandboxState,
     build_jailer_argv,
-    build_vm_config,
 )
 from workflo_worker_host.protocol import (
     GuestMessageType,
